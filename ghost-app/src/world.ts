@@ -93,6 +93,7 @@ export class World {
   private lastAt = 0;
   private frame = 0;
   private locked = false;
+  private dragging = false;
   private disposed = false;
   private renderScene = true;
 
@@ -103,9 +104,13 @@ export class World {
     private readonly store: Store,
     private readonly callbacks: WorldCallbacks,
   ) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: "high-performance",
+    });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    this.renderer.setClearColor(0x05070c, 1);
+    this.renderer.setClearColor(0x000000, 0);
     this.renderer.domElement.id = "view-canvas";
     this.container.appendChild(this.renderer.domElement);
 
@@ -268,7 +273,17 @@ export class World {
   }
 
   requestLock(): void {
-    void this.renderer.domElement.requestPointerLock();
+    // Lock the container, not the transparent three.js canvas. Some browsers
+    // refuse pointer lock on a fully transparent element, and the canvas sits
+    // under the UI; the container is the actual window the user clicks.
+    try {
+      const result = this.container.requestPointerLock() as unknown as
+        | Promise<void>
+        | undefined;
+      result?.catch?.(() => this.callbacks.onLockChange(false));
+    } catch {
+      this.callbacks.onLockChange(false);
+    }
   }
 
   resetGhost(): void {
@@ -339,13 +354,16 @@ export class World {
   // -----------------------------------------------------------------------
 
   private bindInput(): void {
-    const canvas = this.renderer.domElement;
+    const surface = this.container;
 
-    canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+    surface.addEventListener("contextmenu", (event) => event.preventDefault());
 
-    canvas.addEventListener("mousedown", (event) => {
+    surface.addEventListener("mousedown", (event) => {
       if (event.button !== 0) return;
-      if (document.pointerLockElement !== canvas) {
+      if (document.pointerLockElement !== surface) {
+        // Fallback for browsers where pointer lock is unavailable: keep the
+        // mouse down and rotate while dragging.
+        this.dragging = true;
         this.requestLock();
         return;
       }
@@ -353,13 +371,24 @@ export class World {
       this.callbacks.onCast();
     });
 
+    document.addEventListener("mouseup", () => {
+      this.dragging = false;
+    });
+
     document.addEventListener("pointerlockchange", () => {
-      this.locked = document.pointerLockElement === canvas;
+      this.locked = document.pointerLockElement === surface;
+      if (!this.locked) this.dragging = false;
       this.callbacks.onLockChange(this.locked);
     });
 
+    document.addEventListener("pointerlockerror", () => {
+      this.locked = false;
+      this.dragging = false;
+      this.callbacks.onLockChange(false);
+    });
+
     document.addEventListener("mousemove", (event) => {
-      if (!this.locked) return;
+      if (!this.locked && !this.dragging) return;
       this.yaw += event.movementX * MOUSE_SENSITIVITY;
       this.pitch = clamp(this.pitch - event.movementY * MOUSE_SENSITIVITY, -1.45, 1.45);
     });
@@ -375,7 +404,10 @@ export class World {
       this.keys.delete(event.key.toLowerCase());
     });
 
-    window.addEventListener("blur", () => this.keys.clear());
+    window.addEventListener("blur", () => {
+      this.keys.clear();
+      this.dragging = false;
+    });
   }
 
   // -----------------------------------------------------------------------
@@ -400,10 +432,16 @@ export class World {
     }
 
     this.ensureGhost();
+
+    // Update the camera before movement so forward/right come from the actual
+    // view direction, not from world axes.
+    this.camera.position.copy(this.ghostPos);
+    this.camera.rotation.set(this.pitch, this.yaw + Math.PI, 0, "YXZ");
+    this.camera.updateMatrixWorld();
+
     this.move(dt);
 
     this.camera.position.copy(this.ghostPos);
-    this.camera.rotation.set(this.pitch, this.yaw + Math.PI, 0, "YXZ");
     this.camera.updateMatrixWorld();
 
     this.updateEntities(dt);
@@ -427,10 +465,23 @@ export class World {
     const sprint = this.keys.has("shift");
     const speed = WALK_SPEED * (sprint ? SPRINT_MULTIPLIER : 1);
 
-    const forward = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
-    // Camera right for a forward of (sin yaw, 0, cos yaw) is (-cos yaw, 0, sin yaw).
-    // The old vector was the opposite, which mirrored A and D.
-    const right = new THREE.Vector3(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
+    // Derive both axes from the camera's world matrix. This keeps WASD
+    // camera-relative even if the yaw/pitch convention changes later.
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    forward.y = 0;
+    if (forward.lengthSq() < 1e-6) {
+      forward.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    }
+    forward.normalize();
+
+    const right = new THREE.Vector3();
+    right.setFromMatrixColumn(this.camera.matrixWorld, 0);
+    right.y = 0;
+    if (right.lengthSq() < 1e-6) {
+      right.set(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
+    }
+    right.normalize();
 
     const wish = new THREE.Vector3();
     if (this.keys.has("w") || this.keys.has("arrowup")) wish.add(forward);

@@ -52,6 +52,11 @@ const world = new World(viewContainer, store, {
 
 world.setSceneRendering(false);
 
+lockHint.addEventListener("click", (event) => {
+  event.stopPropagation();
+  world.requestLock();
+});
+
 const ui = new UI(store, {
   cast: () => cast(),
   select: (id) => selectAbility(id),

@@ -305,8 +305,8 @@ button {
   height: 100%;
   display: block;
   z-index: 1;
-  opacity: 0;
-  cursor: crosshair;
+  opacity: 1;
+  pointer-events: none;
   touch-action: none;
 }
 
@@ -538,7 +538,8 @@ button {
   font-size: 9px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  pointer-events: none;
+  cursor: pointer;
+  pointer-events: auto;
   backdrop-filter: blur(8px);
 }
 
