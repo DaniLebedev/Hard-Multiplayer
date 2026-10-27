@@ -96,6 +96,7 @@ export class World {
   private dragging = false;
   private disposed = false;
   private renderScene = true;
+  private previewOnly = false;
 
   private readonly resizeObserver: ResizeObserver;
 
@@ -149,9 +150,23 @@ export class World {
     this.renderer.dispose();
   }
 
-  /** The real game stream replaces the approximate three.js render. */
+  /** Full three.js fallback render (mock-game / no video). */
   setSceneRendering(enabled: boolean): void {
     this.renderScene = enabled;
+  }
+
+  /**
+   * Keep only the hologram layer above the live video. The map, player and
+   * enemies belong to the streamed game frame; drawing them twice would cover
+   * the real scene.
+   */
+  setPreviewOnly(enabled: boolean): void {
+    this.previewOnly = enabled;
+    this.mapGroup.visible = !enabled;
+    this.entityGroup.visible = !enabled;
+    this.scene.background = enabled ? null : new THREE.Color(0x05070c);
+    this.scene.fog = enabled ? null : new THREE.FogExp2(0x05070c, 0.016);
+    if (enabled) this.renderer.setClearColor(0x000000, 0);
   }
 
   // -----------------------------------------------------------------------
@@ -423,7 +438,7 @@ export class World {
     this.lastAt = now;
 
     this.tick(dt, now);
-    if (this.renderScene) this.renderer.render(this.scene, this.camera);
+    if (this.previewOnly || this.renderScene) this.renderer.render(this.scene, this.camera);
   };
 
   private tick(dt: number, now: number): void {
@@ -675,11 +690,22 @@ export class World {
   private updatePreview(): void {
     const ability = this.store.selected;
     const cooldown = this.store.cooldownRemaining(ability);
+    const server = this.store.serverAim ? this.store.aim : null;
+    const aim: AimInfo = server
+      ? {
+          pos: { x: server.x, y: server.y, z: server.z },
+          groundY: server.groundY,
+          distance: server.distance,
+          valid: server.valid,
+        }
+      : this.aim;
+
     const enabled =
       PREVIEW_ABILITIES.includes(ability) &&
-      this.aim.valid &&
+      aim.valid &&
       this.store.status === "online" &&
-      cooldown <= 0.05;
+      cooldown <= 0.05 &&
+      this.callbacks.canControl();
 
     if (!enabled) {
       this.previewGroup.visible = false;
@@ -693,10 +719,12 @@ export class World {
     }
 
     this.previewGroup.visible = true;
-    this.previewGroup.position.set(this.aim.pos.x, this.aim.groundY, this.aim.pos.z);
+    this.previewGroup.position.set(aim.pos.x, aim.groundY, aim.pos.z);
 
     if (ability === "throw_barrel") {
-      this.previewGroup.rotation.y = this.yaw;
+      this.previewGroup.rotation.y = server
+        ? this.store.snapshot?.ghost?.yaw ?? this.yaw
+        : this.yaw;
     } else {
       this.previewGroup.rotation.y = 0;
     }

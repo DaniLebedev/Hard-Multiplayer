@@ -3,6 +3,7 @@ using System.Text;
 using PngCompressionLevel = System.IO.Compression.CompressionLevel;
 using BepInEx.Logging;
 using HardMultiplayer.Protocol;
+using NodeCanvas.StateMachines;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
@@ -52,6 +53,7 @@ internal sealed class PendingSkin
 internal sealed class GameBridge
 {
     private const float PreviewLifetime = 1.6f;
+    private const float WallSpawnOffset = 0.55f;
 
     private readonly ManualLogSource _log;
 
@@ -61,6 +63,7 @@ internal sealed class GameBridge
     private readonly List<PendingSkin> _pendingSkins = new();
     private readonly HashSet<IntPtr> _skinApplied = new();
     private readonly HashSet<IntPtr> _skinWarned = new();
+    private FSM? _enemyBehavior;
 
     private readonly Dictionary<IntPtr, int> _propIds = new();
     private readonly List<FlickerEffect> _flickers = new();
@@ -285,7 +288,16 @@ internal sealed class GameBridge
                 return aim;
             }
 
-            aim.Pos = ToProtocol(hit.point);
+            var point = hit.point;
+            // Do not put the hologram/enemy inside a wall or pipe. Floor and
+            // ceiling hits keep their point; vertical surfaces are pushed out
+            // along the hit normal.
+            if (Mathf.Abs(hit.normal.y) < 0.65f)
+            {
+                point += hit.normal * WallSpawnOffset;
+            }
+
+            aim.Pos = ToProtocol(point);
             aim.Distance = hit.distance;
             aim.Valid = true;
 
@@ -1243,10 +1255,37 @@ internal sealed class GameBridge
             if (product != null && skinsChanger != null && setups.Length > 0)
             {
                 var setup = SelectEnemySetup(kind, setups);
-                product.InitializeSkin(skinsChanger, setup);
-                _skinApplied.Add(ptr);
-                _log.LogInfo(
-                    $"Враг '{kind}' получил скин из '{setup.name}' (наборов: {setups.Length}).");
+                var behavior = FindEnemyBehavior();
+
+                if (behavior != null)
+                {
+                    var skins = product.GetRandomSkinWithConfig(skinsChanger, setup);
+                    var hp = 80f;
+                    try
+                    {
+                        if (enemy.HealthContainer != null) hp = enemy.HealthContainer.CurrentHealth;
+                    }
+                    catch
+                    {
+                        // Keep the default if the health container is not ready.
+                    }
+
+                    // InjectParameters is what the game's own spawner uses:
+                    // it binds the FSM graph, health, scale and skins.
+                    var data = new EnemyData(behavior, hp, false, 1f, skins, null, null);
+                    enemy.InjectParameters(data);
+                    _skinApplied.Add(ptr);
+                    _log.LogInfo(
+                        $"Враг '{kind}' получил EnemyData и скин из '{setup.name}' " +
+                        $"(наборов: {setups.Length}).");
+                }
+                else
+                {
+                    product.InitializeSkin(skinsChanger, setup);
+                    _skinApplied.Add(ptr);
+                    _log.LogInfo(
+                        $"Враг '{kind}' получил скин из '{setup.name}' (наборов: {setups.Length}).");
+                }
             }
             else if (_skinWarned.Add(ptr))
             {
@@ -1279,6 +1318,190 @@ internal sealed class GameBridge
         {
             LogThrottled("enemy-renderers", ex);
         }
+
+        ActivateEnemyAI(enemy);
+    }
+
+    private void ActivateEnemyAI(EnemyRoot enemy)
+    {
+        try
+        {
+            var fsm = enemy.FSMAI;
+            if (fsm == null)
+            {
+                _log.LogWarning("У спавненного врага нет FSMAI — AI не запустится.");
+                return;
+            }
+
+            fsm.enabled = true;
+            if (!enemy.gameObject.activeSelf) enemy.gameObject.SetActive(true);
+
+            // A direct EnemyFactory.GetProduct call does not inject EnemyData,
+            // so FSMAI has no graph. Take the behavior template from a real
+            // EnemySpawner / loaded FSM asset, like the game's own spawner does.
+            var fsmGraph = fsm.graph as FSM;
+            if (fsmGraph == null || fsmGraph.allNodes == null || fsmGraph.allNodes.Count == 0)
+            {
+                var behavior = FindEnemyBehavior();
+                if (behavior != null)
+                {
+                    // Stop the empty runtime graph before replacing it.
+                    try
+                    {
+                        if (fsm.isRunning) fsm.StopBehaviour(false);
+                    }
+                    catch
+                    {
+                        // Ignore; the graph may not have started.
+                    }
+
+                    fsm.graph = behavior;
+                    fsmGraph = fsm.graph as FSM;
+                }
+            }
+
+            var stateNames = fsmGraph?.GetStateNames();
+            var stateList = stateNames != null ? string.Join(",", stateNames) : "";
+
+            // A template can be assigned while its prime node is not set.
+            // Without a start state the graph reports running, but no state is
+            // entered and the enemy stands still.
+            if (fsmGraph != null && fsmGraph.primeNode == null && fsmGraph.allNodes.Count > 0)
+            {
+                fsmGraph.primeNode = fsmGraph.allNodes[0];
+                _log.LogInfo($"AI: назначен primeNode='{fsmGraph.primeNode?.name}'.");
+            }
+
+            var wasRunning = fsm.isRunning;
+            var wasPaused = fsm.isPaused;
+
+            if (!wasRunning) fsm.StartBehaviour();
+            else if (wasPaused) fsm.StartBehaviour();
+
+            if (!fsm.isRunning) fsm.RestartBehaviour();
+
+            var enteredStart = false;
+            if (fsmGraph != null && fsmGraph.currentState == null)
+            {
+                if (fsmGraph.primeNode is FSMState prime)
+                {
+                    fsmGraph.enterStartStateFlag = true;
+                    enteredStart = fsmGraph.EnterState(prime, FSM.TransitionCallMode.Normal);
+                }
+            }
+
+            _log.LogInfo(
+                $"AI врага: running {wasRunning}->{fsm.isRunning}, paused={wasPaused}, " +
+                $"initialized={fsm.initialized}, nodes={fsmGraph?.allNodes.Count ?? 0}, " +
+                $"prime='{fsmGraph?.primeNode?.name}', entered={enteredStart}, " +
+                $"current='{fsmGraph?.currentState?.name}', states='{stateList}', " +
+                $"state='{fsm.currentRootStateName}'.");
+
+            var currentStateName = fsmGraph?.currentState?.name ?? "";
+            if (string.IsNullOrEmpty(currentStateName) &&
+                string.IsNullOrEmpty(fsm.currentRootStateName))
+            {
+                _log.LogWarning(
+                    "AI-граф запущен, но не вошёл в состояние. Нужен дополнительный " +
+                    "разбор runtime-графа NodeCanvas.");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogThrottled("enemy-ai", ex);
+        }
+    }
+
+    private FSM? FindEnemyBehavior()
+    {
+        if (_enemyBehavior != null) return _enemyBehavior;
+
+        try
+        {
+            FSM? best = null;
+            var bestScore = 0;
+            var seen = new HashSet<IntPtr>();
+
+            void Consider(FSM? candidate, string source)
+            {
+                if (candidate == null) return;
+                if (!seen.Add(candidate.Pointer)) return;
+
+                try
+                {
+                    var nodes = candidate.allNodes;
+                    var nodeCount = nodes?.Count ?? 0;
+                    if (nodeCount == 0) return;
+
+                    var names = candidate.GetStateNames();
+                    var stateList = "";
+                    var score = 0;
+                    for (var j = 0; j < names.Length; j++)
+                    {
+                        var state = names[j] ?? "";
+                        if (j > 0) stateList += ",";
+                        stateList += state;
+                        var lower = state.ToLowerInvariant();
+                        if (lower.Contains("chase") ||
+                            lower.Contains("attack") ||
+                            lower.Contains("search") ||
+                            lower.Contains("combat") ||
+                            lower.Contains("hunt") ||
+                            lower.Contains("aim") ||
+                            lower.Contains("shoot") ||
+                            lower.Contains("melee") ||
+                            lower.Contains("patrol") ||
+                            lower.Contains("wander") ||
+                            lower.Contains("idle"))
+                        {
+                            score++;
+                        }
+                    }
+
+                    _log.LogDebug(
+                        $"FSM-кандидат [{source}] '{candidate.name}': узлов {nodeCount}, " +
+                        $"prime='{candidate.primeNode?.name}', состояния='{stateList}'.");
+
+                    if (candidate.name.ToLowerInvariant().Contains("soldier")) score += 2;
+                    if (candidate.name.ToLowerInvariant().Contains("injured")) score -= 2;
+                    if (candidate.name.ToLowerInvariant().Contains("dummy")) score -= 1;
+
+                    if (score > bestScore)
+                    {
+                        best = candidate;
+                        bestScore = score;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _log.LogDebug($"FSM-кандидат '{candidate.name}' не прочитан: {ex.Message}");
+                }
+            }
+
+            var spawners = Object.FindObjectsOfType<EnemySpawner>();
+            for (var i = 0; i < spawners.Length; i++)
+            {
+                if (spawners[i] != null) Consider(spawners[i]._enemyBehavior, "spawner");
+            }
+
+            var all = Resources.FindObjectsOfTypeAll<FSM>();
+            for (var i = 0; i < all.Length; i++) Consider(all[i], "resource");
+
+            if (best != null)
+            {
+                _enemyBehavior = best;
+                _log.LogInfo($"Выбран AI-шаблон '{best.name}' (совпадений: {bestScore}).");
+                return best;
+            }
+
+            _log.LogWarning("Не найден FSM с состояниями enemy AI.");
+        }
+        catch (Exception ex)
+        {
+            LogThrottled("enemy-ai-find", ex);
+        }
+
+        return null;
     }
 
     private static EnemySetup SelectEnemySetup(string kind, IReadOnlyList<EnemySetup> setups)

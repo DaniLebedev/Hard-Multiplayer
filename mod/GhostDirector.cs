@@ -291,7 +291,7 @@ public sealed class GhostDirector
 
         var args = command.Args ?? new CmdArgs();
         var aim = _game.GetAim();
-        var position = aim.Valid ? aim.Pos : ResolvePosition(args);
+        var position = ResolveCommandPosition(aim, args);
         var ok = false;
 
         switch (command.Ability)
@@ -305,7 +305,7 @@ public sealed class GhostDirector
                 }
 
                 var kind = NormalizeKind(args.Kind);
-                position = aim.Pos;
+                position = ResolveCommandPosition(aim, args);
                 ok = _game.SpawnEnemy(position, kind);
                 if (ok)
                 {
@@ -328,7 +328,7 @@ public sealed class GhostDirector
                     return;
                 }
 
-                position = aim.Pos;
+                position = ResolveCommandPosition(aim, args);
                 var dir = new PVector3(Mathf.Sin(_cameraYaw), 0f, Mathf.Cos(_cameraYaw));
                 ok = _game.ThrowBarrel(position, dir, args.Power ?? 14f, args.Fuse);
                 if (ok)
@@ -353,7 +353,7 @@ public sealed class GhostDirector
                     return;
                 }
 
-                position = aim.Pos;
+                position = ResolveCommandPosition(aim, args);
                 ok = _game.Telekinesis(position, targetId, args.Power ?? 8f);
                 if (ok)
                 {
@@ -369,7 +369,7 @@ public sealed class GhostDirector
 
             case "poltergeist":
             {
-                position = aim.Valid ? aim.Pos : ResolvePosition(args);
+                position = ResolveCommandPosition(aim, args);
                 var lights = _game.Poltergeist(position, args.Duration ?? 3f);
                 ok = true;
                 _scares++;
@@ -428,6 +428,29 @@ public sealed class GhostDirector
             "heavy" => "heavy",
             _ => "grunt",
         };
+    }
+
+    private PVector3 ResolveCommandPosition(AimState aim, CmdArgs args)
+    {
+        if (!aim.Valid) return ResolvePosition(args);
+
+        // The browser sends back the point it displayed as the hologram. Accept
+        // it only if it is close to the mod's current authoritative aim. This
+        // keeps the preview and the actual cast at the same spot without
+        // trusting arbitrary client coordinates.
+        if (args.X.HasValue && args.Y.HasValue && args.Z.HasValue)
+        {
+            var requested = new PVector3(args.X.Value, args.Y.Value, args.Z.Value);
+            var dx = requested.X - aim.Pos.X;
+            var dy = requested.Y - aim.Pos.Y;
+            var dz = requested.Z - aim.Pos.Z;
+            if (dx * dx + dy * dy + dz * dz <= 4f)
+            {
+                return requested;
+            }
+        }
+
+        return aim.Pos;
     }
 
     private PVector3 ResolvePosition(CmdArgs args)

@@ -83,6 +83,15 @@
       <Private>false</Private>
     </Reference>
 
+    <Reference Include="NodeCanvas">
+      <HintPath>$(InteropDir)\NodeCanvas.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ParadoxNotion">
+      <HintPath>$(InteropDir)\ParadoxNotion.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
     <Reference Include="UnityEngine">
       <HintPath>$(InteropDir)\UnityEngine.dll</HintPath>
       <Private>false</Private>

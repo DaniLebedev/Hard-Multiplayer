@@ -50,7 +50,7 @@ const world = new World(viewContainer, store, {
   canControl: () => !ui.isLobbyOpen() && !ui.isHelpOpen(),
 });
 
-world.setSceneRendering(false);
+world.setPreviewOnly(true);
 
 lockHint.addEventListener("click", (event) => {
   event.stopPropagation();
@@ -192,6 +192,12 @@ function cast(): void {
       audio.play("error");
       return;
     }
+    // Send the exact point shown by the hologram. The mod accepts it only if
+    // it is still close to its own raycast, so a moved/stale preview cannot
+    // place an object inside geometry.
+    args.x = aim.x;
+    args.y = aim.y;
+    args.z = aim.z;
   }
 
   switch (def.id) {
