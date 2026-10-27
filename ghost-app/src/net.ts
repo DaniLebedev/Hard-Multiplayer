@@ -8,6 +8,7 @@ import {
   type Cmd,
   type CmdArgs,
   type ErrorMessage,
+  type FrameMsg,
   type GameEvent,
   type MapData,
   type PeerEvent,
@@ -39,6 +40,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export class Net {
   onGameEvent: ((event: GameEvent) => void) | null = null;
   onPeerEvent: ((event: PeerEvent) => void) | null = null;
+  onFrame: ((frame: FrameMsg) => void) | null = null;
 
   private ws: WebSocket | null = null;
   private room = "";
@@ -224,7 +226,7 @@ export class Net {
       }
       case "map": {
         this.store.setMap(message);
-        this.store.addLog("info", `Карта получена: ${message.scene || "без названия"}.`);
+        this.store.addLog("info", `Сцена: ${message.scene || "без названия"}.`);
         return;
       }
       case "event": {
@@ -254,6 +256,10 @@ export class Net {
       }
       case "chat": {
         this.handleChat(message);
+        return;
+      }
+      case "frame": {
+        this.onFrame?.(message);
         return;
       }
       default:
@@ -369,7 +375,7 @@ export class Net {
   sendPreview(
     active: boolean,
     ability: AbilityId | null,
-    pos: Vec3,
+    pos?: Vec3,
     dir?: Vec3,
     kind?: string,
   ): void {
@@ -399,6 +405,8 @@ function ackErrorText(code?: string): string {
       return "Не хватает энергии";
     case "cooldown":
       return "Способность ещё перезаряжается";
+    case "no_aim":
+      return "Призрак не видит точку прицела";
     case "unknown_ability":
       return "Неизвестная способность";
     case "bad_id":

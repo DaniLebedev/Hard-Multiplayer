@@ -1,17 +1,17 @@
 /**
- * Hard Multiplayer wire protocol (v2).
+ * Hard Multiplayer wire protocol (v3).
  *
  * Source of truth for both the browser client and the BepInEx mod.
  * Keep `shared/csharp/Protocol.cs` in sync when changing messages.
  *
- * v2 changes:
- *  - ghost flies in 3D (camera carries pitch, map carries Y and floor level);
- *  - abilities announce an intent via `preview` before they are cast;
- *  - barrels fly along an explicit direction;
- *  - chaos meter and whisper ability were removed.
+ * v3 changes:
+ *  - the mod owns the real ghost camera and the player's first-person camera;
+ *  - the browser receives PNG frames for both cameras (`frame`);
+ *  - aim is raycast by the mod and returned in every snapshot (`aim`);
+ *  - the browser only sends camera pose and intent, never spawn coordinates.
  */
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export type Role = "game" | "ghost";
 
@@ -94,11 +94,11 @@ export const ABILITIES: Record<AbilityId, AbilityDef> = {
     name: "Манифестация",
     short: "ЯВЬ",
     cost: 30,
-    cooldown: 20,
+    cooldown: 0,
     hotkey: "5",
     targeting: "self",
     description:
-      "Стать видимым на несколько секунд. Игрок может заметить и атаковать призрака.",
+      "Стать видимым на несколько секунд. Перезарядки нет, но каждая манифестация стоит энергии.",
     color: "#f472b6",
   },
 };
@@ -175,8 +175,18 @@ export interface PlayerState {
 export interface GhostState {
   pos: Vec3;
   yaw: number;
+  pitch: number;
   manifested: boolean;
   stunned: boolean;
+}
+
+/** Result of the mod's raycast from the real ghost camera. */
+export interface AimState {
+  pos: Vec3;
+  distance: number;
+  valid: boolean;
+  targetId?: number;
+  kind?: string;
 }
 
 export interface EnemyState {
@@ -210,6 +220,7 @@ export interface Snapshot {
   scene: string;
   player: PlayerState;
   ghost: GhostState;
+  aim: AimState;
   enemies: EnemyState[];
   props: PropState[];
   energy: number;
@@ -324,16 +335,16 @@ export interface Ack {
 }
 
 /**
- * Ghost intent preview. The mod renders a hologram in the game world and the
- * browser renders the same thing locally, so the VR player can react before
- * the ability is actually used.
+ * Ghost intent preview. The mod renders the hologram at its own authoritative
+ * aim point, so the VR player can react before the ability is actually used.
  */
 export interface Preview {
   t: "preview";
   active: boolean;
   ability: AbilityId | null;
-  pos: Vec3;
-  /** Flight direction for throw_barrel (horizontal, normalized). */
+  /** Optional debug hint; the mod ignores it and uses its camera raycast. */
+  pos?: Vec3;
+  /** Optional debug hint; the mod ignores it and uses its camera yaw. */
   dir?: Vec3;
   kind?: EnemyKind;
   ts: number;
@@ -345,6 +356,21 @@ export interface CameraMsg {
   yaw: number;
   pitch: number;
   ts: number;
+}
+
+export type FrameStream = "ghost" | "player";
+
+/** A rendered frame from the mod, relayed to the browser. */
+export interface FrameMsg {
+  t: "frame";
+  stream: FrameStream;
+  seq: number;
+  ts: number;
+  width: number;
+  height: number;
+  format: "png" | "jpeg";
+  /** Base64-encoded image bytes. */
+  data: string;
 }
 
 export interface Ping {
@@ -364,6 +390,7 @@ export type ClientMessage =
   | Cmd
   | Preview
   | CameraMsg
+  | FrameMsg
   | Ping
   | Chat
   | Snapshot

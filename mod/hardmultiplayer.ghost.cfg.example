@@ -48,3 +48,52 @@ MaxEnergy = 100
 # Default value: 6
 # Acceptable values: 0 - 50
 EnergyRegen = 6
+
+[Streaming]
+
+## Передавать в браузер живое видео с камеры призрака и от первого лица игрока.
+# Setting type: Boolean
+# Default value: true
+Enabled = true
+
+## Частота кадров камеры призрака. Больше — плавнее, но дороже для VR.
+# Setting type: Single
+# Default value: 10
+# Acceptable values: 1 - 30
+GhostHz = 10
+
+## Частота кадров камеры от первого лица игрока.
+# Setting type: Single
+# Default value: 5
+# Acceptable values: 1 - 30
+PlayerHz = 5
+
+## Ширина кадра камеры призрака.
+# Setting type: Int32
+# Default value: 640
+# Acceptable values: 160 - 1280
+GhostWidth = 640
+
+## Высота кадра камеры призрака.
+# Setting type: Int32
+# Default value: 360
+# Acceptable values: 90 - 720
+GhostHeight = 360
+
+## Ширина кадра от первого лица игрока.
+# Setting type: Int32
+# Default value: 320
+# Acceptable values: 160 - 960
+PlayerWidth = 320
+
+## Высота кадра от первого лица игрока.
+# Setting type: Int32
+# Default value: 180
+# Acceptable values: 90 - 540
+PlayerHeight = 180
+
+## PNG-сжатие: 20-40 быстрее, 41-95 меньше размер. Потери отсутствуют.
+# Setting type: Int32
+# Default value: 70
+# Acceptable values: 20 - 95
+PngCompression = 70

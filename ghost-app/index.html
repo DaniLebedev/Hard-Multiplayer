@@ -19,7 +19,7 @@
           </div>
           <div class="brand-text">
             <div class="brand-title">HARD MULTIPLAYER</div>
-            <div class="brand-sub">GHOST CONSOLE <b>v2 · 3D</b></div>
+            <div class="brand-sub">GHOST CONSOLE <b>v3 · LIVE</b></div>
           </div>
         </div>
 
@@ -51,12 +51,18 @@
 
       <main class="layout">
         <section class="map-panel" id="view-panel">
-          <div id="view" aria-label="Вид от первого лица"></div>
+          <div id="view" aria-label="Вид от первого лица">
+            <canvas id="stream-canvas" aria-label="Живое видео с камеры призрака"></canvas>
+            <div class="player-feed" aria-label="Вид от первого лица игрока">
+              <canvas id="player-feed"></canvas>
+              <span>ГЛАЗА ИГРОКА</span>
+            </div>
+          </div>
 
           <div class="map-top">
             <div class="scene-badge">
-              <span class="scene-label">ПРИЗРАК · 3D</span>
-              <span class="scene-name" id="scene-name-view">СВОБОДНЫЙ ПОЛЁТ</span>
+              <span class="scene-label">ПРИЗРАК · LIVE</span>
+              <span class="scene-name" id="scene-name-view">ОЖИДАНИЕ ВИДЕО</span>
             </div>
             <div class="map-actions">
               <button class="mini-btn" id="recenter-btn" title="Вернуться к игроку">
@@ -94,9 +100,9 @@
           <div class="lock-hint" id="lock-hint">Кликни по окну, чтобы захватить мышь</div>
 
           <div class="no-map" id="no-map">
-            <div class="no-map-icon">◇</div>
-            <div class="no-map-title">ОЖИДАНИЕ КАРТЫ</div>
-            <div class="no-map-sub">Запусти игру с модом или mock-game</div>
+            <div class="no-map-icon">◉</div>
+            <div class="no-map-title">ОЖИДАНИЕ ВИДЕО</div>
+            <div class="no-map-sub">Запусти игру с модом и подключись к комнате</div>
           </div>
         </section>
 
@@ -222,8 +228,9 @@
           <div><kbd>Esc</kbd></div><div>Отпустить мышь</div>
         </div>
         <div class="help-tip">
-          Голограмма — твоё намерение. Игрок видит её в VR и может успеть среагировать.
-          Стрелка у бочки показывает, куда она полетит. Призрак проходит сквозь стены.
+          Ты видишь живой поток с реальной камеры призрака. В углу — глаза игрока от первого лица.
+          Прицел и голограммы считает мод, поэтому враги и бочки появляются там, куда ты смотришь.
+          Призрак проходит сквозь стены и не виден игроку, пока не проявится.
         </div>
       </div>
     </div>

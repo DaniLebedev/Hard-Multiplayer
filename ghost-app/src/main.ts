@@ -10,7 +10,8 @@ import {
 } from "@hm/protocol";
 import { AudioEngine } from "./audio";
 import { Net } from "./net";
-import { Store } from "./state";
+import { Store, type AimState } from "./state";
+import { StreamView } from "./stream";
 import { UI } from "./ui";
 import { World } from "./world";
 
@@ -21,20 +22,24 @@ const net = new Net(store);
 const viewContainer = document.getElementById("view")!;
 const aimReadout = document.getElementById("aim-readout")!;
 const lockHint = document.getElementById("lock-hint")!;
+const streamCanvas = document.getElementById("stream-canvas") as HTMLCanvasElement;
+const playerFeedCanvas = document.getElementById("player-feed") as HTMLCanvasElement;
 
 const world = new World(viewContainer, store, {
   onAim: (aim) => {
-    store.aim = {
-      x: aim.pos.x,
-      y: aim.pos.y,
-      z: aim.pos.z,
-      groundY: aim.groundY,
-      distance: aim.distance,
-      valid: aim.valid,
-    };
-    aimReadout.textContent = aim.valid
-      ? `${aim.distance.toFixed(1)} м · X ${aim.pos.x.toFixed(1)} · Y ${aim.pos.y.toFixed(1)} · Z ${aim.pos.z.toFixed(1)}`
-      : "нет поверхности";
+    // Once the mod starts sending its own raycast, the local three.js aim is
+    // only a fallback for mock-game / old snapshots.
+    if (!store.serverAim) {
+      store.aim = {
+        x: aim.pos.x,
+        y: aim.pos.y,
+        z: aim.pos.z,
+        groundY: aim.groundY,
+        distance: aim.distance,
+        valid: aim.valid,
+      };
+    }
+    updateAimReadout();
   },
   onCast: () => cast(),
   onLockChange: (locked) => {
@@ -44,6 +49,8 @@ const world = new World(viewContainer, store, {
   },
   canControl: () => !ui.isLobbyOpen() && !ui.isHelpOpen(),
 });
+
+world.setSceneRendering(false);
 
 const ui = new UI(store, {
   cast: () => cast(),
@@ -61,6 +68,12 @@ const ui = new UI(store, {
     store.emit();
   },
 });
+
+const stream = new StreamView(streamCanvas, playerFeedCanvas, () => {
+  ui.setVideoReady(true);
+  store.addLog("good", "Живое видео с камеры призрака получено.");
+});
+net.onFrame = (frame) => stream.push(frame);
 
 // ---------------------------------------------------------------------------
 // Connection
@@ -80,6 +93,9 @@ function connect(room: string, name: string): void {
   ui.showLobby(false);
   store.room = normalized;
   store.playerName = name;
+  store.serverAim = false;
+  stream.clear();
+  ui.setVideoReady(false);
   store.addLog("info", `Подключение к комнате ${normalized}...`);
 
   const url = new URL(window.location.href);
@@ -98,6 +114,9 @@ function leave(): void {
   store.map = null;
   store.mapImage = null;
   store.ghostLocal = null;
+  store.serverAim = false;
+  stream.clear();
+  ui.setVideoReady(false);
   world.resetGhost();
   ui.setLobbyBusy(false);
   ui.showLobby(true);
@@ -109,8 +128,29 @@ function leave(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Casting
+// Aim / casting
 // ---------------------------------------------------------------------------
+
+function currentAim(): AimState {
+  if (store.serverAim) return store.aim;
+
+  const aim = world.getAim();
+  return {
+    x: aim.pos.x,
+    y: aim.pos.y,
+    z: aim.pos.z,
+    groundY: aim.groundY,
+    distance: aim.distance,
+    valid: aim.valid,
+  };
+}
+
+function updateAimReadout(): void {
+  const aim = currentAim();
+  aimReadout.textContent = aim.valid
+    ? `${aim.distance.toFixed(1)} м · X ${aim.x.toFixed(1)} · Y ${aim.y.toFixed(1)} · Z ${aim.z.toFixed(1)}`
+    : "нет поверхности";
+}
 
 function selectAbility(id: AbilityId): void {
   store.select(id);
@@ -138,19 +178,15 @@ function cast(): void {
     return;
   }
 
-  const aim = world.getAim();
-  const transform = world.getTransform();
+  const aim = currentAim();
   const args: CmdArgs = {};
 
   if (def.targeting === "point" || def.targeting === "entity") {
     if (!aim.valid) {
-      store.notifyToast("Наведись на пол или стену.", "warn");
+      store.notifyToast("Наведись на пол, стену или врага.", "warn");
       audio.play("error");
       return;
     }
-    args.x = aim.pos.x;
-    args.y = aim.pos.y;
-    args.z = aim.pos.z;
   }
 
   switch (def.id) {
@@ -159,15 +195,14 @@ function cast(): void {
       break;
     }
     case "throw_barrel": {
-      args.dirX = Math.sin(transform.yaw);
-      args.dirZ = Math.cos(transform.yaw);
+      // The mod throws along the real ghost camera yaw.
       args.power = 14;
       args.fuse = 3;
       break;
     }
     case "telekinesis": {
-      const enemy = nearestEnemy(aim.pos, 3.5);
-      if (enemy !== null) args.targetId = enemy;
+      const targetId = aim.targetId ?? nearestEnemy({ x: aim.x, y: aim.y, z: aim.z }, 3.5);
+      if (targetId !== null) args.targetId = targetId;
       break;
     }
     case "poltergeist": {
@@ -184,7 +219,7 @@ function cast(): void {
   world.hidePreview();
 
   const where = def.targeting === "point" || def.targeting === "entity"
-    ? ` (${aim.pos.x.toFixed(1)}, ${aim.pos.y.toFixed(1)}, ${aim.pos.z.toFixed(1)})`
+    ? ` (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}, ${aim.z.toFixed(1)})`
     : "";
   store.addLog("info", `→ ${def.name}${where}`);
   audio.play(
@@ -231,12 +266,12 @@ function sendPreview(active: boolean): void {
   if (!active) {
     if (!previewActive) return;
     previewActive = false;
-    net.sendPreview(false, null, { x: 0, y: 0, z: 0 });
+    net.sendPreview(false, null);
     return;
   }
 
   const ability = store.selected;
-  const aim = world.getAim();
+  const aim = currentAim();
   if (!net.connected || !PREVIEW_ABILITIES.includes(ability) || !aim.valid) {
     if (previewActive) sendPreview(false);
     return;
@@ -246,14 +281,10 @@ function sendPreview(active: boolean): void {
     return;
   }
 
-  const transform = world.getTransform();
-  const dir =
-    ability === "throw_barrel"
-      ? { x: Math.sin(transform.yaw), y: 0, z: Math.cos(transform.yaw) }
-      : undefined;
-
   previewActive = true;
-  net.sendPreview(true, ability, aim.pos, dir, store.enemyKind);
+  // Coordinates are intentionally omitted: the mod raycasts from the real
+  // ghost camera and places the hologram at that exact point.
+  net.sendPreview(true, ability, undefined, undefined, store.enemyKind);
 }
 
 window.setInterval(() => {
@@ -269,12 +300,13 @@ window.setInterval(() => {
     if (now - lastPreviewAt > 100) {
       lastPreviewAt = now;
       const ability = store.selected;
-      const aim = world.getAim();
+      const aim = currentAim();
       const shouldPreview =
         PREVIEW_ABILITIES.includes(ability) &&
         aim.valid &&
         store.cooldownRemaining(ability) <= 0.05;
       sendPreview(shouldPreview);
+      updateAimReadout();
     }
   } else if (previewActive) {
     sendPreview(false);
@@ -369,6 +401,10 @@ net.onGameEvent = (event: GameEvent) => {
     case "scare":
       audio.play("scare");
       break;
+    case "scene_changed":
+      stream.clear();
+      ui.setVideoReady(false);
+      break;
     default:
       break;
   }
@@ -389,7 +425,7 @@ ui.setLobbyValues(initialRoom, initialName);
 ui.setSoundEnabled(!store.muted);
 
 if (params.has("debug")) {
-  (window as unknown as { __hm?: unknown }).__hm = { store, world, net };
+  (window as unknown as { __hm?: unknown }).__hm = { store, world, net, stream };
 }
 
 store.subscribe(() => {
@@ -400,6 +436,8 @@ store.subscribe(() => {
   }
   if (store.status === "offline" || store.status === "reconnecting") {
     ui.setLobbyBusy(false);
+    ui.setVideoReady(false);
+    stream.clear();
   }
 });
 

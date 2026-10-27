@@ -226,8 +226,17 @@ IProduct<EnemyRoot> EnemyFactory.GetProduct(
 EnemyProduct.Product           // EnemyRoot
 ```
 
-`GetProduct` — основной способ спавна. Мод передаёт `instantSpawn: true`, `startAI: true`
-и поворот лицом к игроку. `EnemyRoot` имеет:
+`GetProduct` — основной способ спавна. Мод передаёт `instantSpawn: false`, `startAI: true`
+и поворот лицом к игроку. При `instantSpawn: false` `EnemyProduct` проходит нормальную
+инициализацию, но скин всё равно нужно назначить явно:
+
+```csharp
+EnemyProduct.InitializeSkin(SkinsChanger skinsChanger, EnemySetup enemySetup)
+```
+
+`EnemySetup` ищется через `Resources.FindObjectsOfTypeAll<EnemySetup>()`. Без этого
+вызова у прямого спавна через фабрику тело остаётся невидимым (видны только глаза и рот).
+`EnemyRoot` имеет:
 
 ```csharp
 HealthContainer HealthContainer
@@ -383,5 +392,6 @@ Select-String -Path .\cpp2il_out\*.cs -Pattern 'DelayedExplosion|SubtractTime'
   `Player.log`.
 - Названия типов и методов могут быть обфусцированы в других сборках; в
   `Assembly-CSharp.dll` они читаемые.
-- `EnemyKind` в моде — метка, а не выбор префаба: `GetProduct` не принимает тип врага.
-  Для реальных типов нужно искать отдельные фабрики/префабы и менять `GameBridge`.
+- `EnemyKind` в моде выбирает `EnemySetup` для скина, но не отдельный префаб:
+  `GetProduct` не принимает тип врага. Для реальных типов нужно искать отдельные
+  фабрики/префабы и менять `GameBridge`.

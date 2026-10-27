@@ -89,6 +89,7 @@ const state = {
   ghost: {
     pos: { x: 0, y: 1.6, z: -6 },
     yaw: 0,
+    pitch: 0,
     manifested: false,
     stunned: false,
   },
@@ -155,6 +156,17 @@ function sendAck(id: string, ok: boolean, error?: string): void {
   } satisfies Ack);
 }
 
+function snapshotAim(): Snapshot["aim"] {
+  const distanceAhead = 8;
+  const x = state.ghost.pos.x + Math.sin(state.ghost.yaw) * distanceAhead;
+  const z = state.ghost.pos.z + Math.cos(state.ghost.yaw) * distanceAhead;
+  return {
+    pos: { x, y: FLOOR_Y, z },
+    distance: Math.hypot(distanceAhead, state.ghost.pos.y - FLOOR_Y),
+    valid: true,
+  };
+}
+
 function snapshot(): Snapshot {
   return {
     t: "snapshot",
@@ -163,6 +175,7 @@ function snapshot(): Snapshot {
     scene: state.scene,
     player: state.player,
     ghost: state.ghost,
+    aim: snapshotAim(),
     enemies: state.enemies,
     props: state.props,
     energy: state.energy,
@@ -214,9 +227,10 @@ function applyCmd(cmd: Cmd): void {
   state.energy = Math.max(0, state.energy - def.cost);
   state.cooldowns[cmd.ability] = def.cooldown;
 
-  const px = cmd.args.x ?? state.player.pos.x;
-  const py = cmd.args.y ?? FLOOR_Y;
-  const pz = cmd.args.z ?? state.player.pos.z;
+  const aim = snapshotAim();
+  const px = cmd.args.x ?? aim.pos.x;
+  const py = cmd.args.y ?? aim.pos.y;
+  const pz = cmd.args.z ?? aim.pos.z;
 
   switch (cmd.ability) {
     case "spawn_enemy": {
@@ -225,8 +239,8 @@ function applyCmd(cmd: Cmd): void {
       break;
     }
     case "throw_barrel": {
-      const dirX = cmd.args.dirX ?? 0;
-      const dirZ = cmd.args.dirZ ?? 1;
+      const dirX = cmd.args.dirX ?? Math.sin(state.ghost.yaw);
+      const dirZ = cmd.args.dirZ ?? Math.cos(state.ghost.yaw);
       const length = Math.hypot(dirX, dirZ) || 1;
       const speed = clamp(cmd.args.power ?? 14, 4, 30);
       state.barrels.push({
@@ -268,10 +282,10 @@ function applyCmd(cmd: Cmd): void {
 }
 
 function applyPreview(preview: Preview): void {
-  log(
-    "preview:",
-    preview.active ? `${preview.ability} @ ${preview.pos.x.toFixed(1)},${preview.pos.y.toFixed(1)},${preview.pos.z.toFixed(1)}` : "off",
-  );
+  const where = preview.pos
+    ? `${preview.pos.x.toFixed(1)},${preview.pos.y.toFixed(1)},${preview.pos.z.toFixed(1)}`
+    : "server aim";
+  log("preview:", preview.active ? `${preview.ability} @ ${where}` : "off");
 }
 
 function tick(): void {
@@ -446,6 +460,7 @@ function connect(): void {
         state.ghost.pos.y = camera.pos.y;
         state.ghost.pos.z = camera.pos.z;
         state.ghost.yaw = camera.yaw;
+        state.ghost.pitch = camera.pitch;
         break;
       }
       case "chat":

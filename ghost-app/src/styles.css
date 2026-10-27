@@ -287,12 +287,61 @@ button {
   inset: 0;
 }
 
-#view-canvas {
+#stream-canvas {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   display: block;
+  z-index: 0;
+  background: #05070c;
+}
+
+/* The three.js canvas is kept only as an invisible pointer-lock surface. */
+#view-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 1;
+  opacity: 0;
   cursor: crosshair;
   touch-action: none;
+}
+
+.player-feed {
+  position: absolute;
+  right: 14px;
+  bottom: 92px;
+  width: 224px;
+  aspect-ratio: 16 / 9;
+  z-index: 2;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #05070c;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.player-feed canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.player-feed span {
+  position: absolute;
+  left: 7px;
+  bottom: 5px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(3, 7, 13, 0.72);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
 }
 
 .map-top,

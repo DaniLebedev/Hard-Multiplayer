@@ -9,6 +9,7 @@ import {
   type Cmd,
   type CmdArgs,
   type ErrorMessage,
+  type FrameMsg,
   type GameEvent,
   type Hello,
   type MapData,
@@ -32,6 +33,7 @@ const MAX_CMD_ID = 64;
 const RATE_PER_SECOND = 80;
 const RATE_BURST = 160;
 const COOLDOWN_TOLERANCE_MS = 250;
+const MAX_FRAME_DATA = 3_000_000;
 
 export interface Peer {
   id: string;
@@ -293,6 +295,16 @@ export class Room {
       case "event":
         if (peer.role === "game") this.broadcastToRole("ghost", message as unknown as GameEvent);
         return;
+      case "frame":
+        if (
+          peer.role === "game" &&
+          typeof message.data === "string" &&
+          message.data.length > 0 &&
+          message.data.length <= MAX_FRAME_DATA
+        ) {
+          this.broadcastToRole("ghost", message as unknown as FrameMsg);
+        }
+        return;
       case "toast":
         if (peer.role === "game") this.broadcastToRole("ghost", message as unknown as Toast);
         return;
@@ -398,17 +410,24 @@ export class Room {
         t: "preview",
         active: false,
         ability: null,
-        pos: { x: 0, y: 0, z: 0 },
         ts: Date.now(),
       } satisfies Preview);
       return;
     }
 
-    const pos = isRecord(message.pos) ? message.pos : {};
-    const x = finite(pos.x);
-    const y = finite(pos.y);
-    const z = finite(pos.z);
-    if (x === undefined || y === undefined || z === undefined) return;
+    let pos: { x: number; y: number; z: number } | undefined;
+    if (isRecord(message.pos)) {
+      const x = finite(message.pos.x);
+      const y = finite(message.pos.y);
+      const z = finite(message.pos.z);
+      if (x !== undefined && y !== undefined && z !== undefined) {
+        pos = {
+          x: clamp(x, -10_000, 10_000),
+          y: clamp(y, -10_000, 10_000),
+          z: clamp(z, -10_000, 10_000),
+        };
+      }
+    }
 
     let dir: { x: number; y: number; z: number } | undefined;
     if (isRecord(message.dir)) {
@@ -432,11 +451,7 @@ export class Room {
       t: "preview",
       active: true,
       ability,
-      pos: {
-        x: clamp(x, -10_000, 10_000),
-        y: clamp(y, -10_000, 10_000),
-        z: clamp(z, -10_000, 10_000),
-      },
+      pos,
       dir,
       kind: enemyKind,
       ts: Date.now(),

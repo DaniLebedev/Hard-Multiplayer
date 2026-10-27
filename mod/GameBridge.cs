@@ -1,3 +1,6 @@
+using System.IO.Compression;
+using System.Text;
+using PngCompressionLevel = System.IO.Compression.CompressionLevel;
 using BepInEx.Logging;
 using HardMultiplayer.Protocol;
 using UnityEngine;
@@ -34,6 +37,14 @@ internal sealed class FlickerEffect
     public float NextToggle;
 }
 
+internal sealed class PendingSkin
+{
+    public IProduct<EnemyRoot>? Product;
+    public string Kind = "grunt";
+    public float CreatedAt;
+    public float ExpiresAt;
+}
+
 /// <summary>
 /// Thin, defensive wrapper around the game's IL2CPP types. Every Unity call is
 /// made from the Unity main thread (GhostDirector.Tick, driven by a Harmony patch).
@@ -47,6 +58,9 @@ internal sealed class GameBridge
     private readonly Dictionary<IntPtr, int> _enemyIds = new();
     private readonly Dictionary<IntPtr, string> _enemyKinds = new();
     private readonly List<PendingKind> _pendingKinds = new();
+    private readonly List<PendingSkin> _pendingSkins = new();
+    private readonly HashSet<IntPtr> _skinApplied = new();
+    private readonly HashSet<IntPtr> _skinWarned = new();
 
     private readonly Dictionary<IntPtr, int> _propIds = new();
     private readonly List<FlickerEffect> _flickers = new();
@@ -56,8 +70,32 @@ internal sealed class GameBridge
 
     private GameObject? _manifestGo;
     private float _manifestEndsAt;
+    private readonly List<Material> _manifestMaterials = new();
     private PVector3? _ghostPos;
+    private float _ghostYaw;
+    private float _ghostPitch;
     private float _overlayClearAt;
+
+    private readonly int _streamWidth;
+    private readonly int _streamHeight;
+    private readonly PngCompressionLevel _pngCompression;
+    private readonly int _playerWidth;
+    private readonly int _playerHeight;
+
+
+    private GameObject? _ghostCamGo;
+    private Camera? _ghostCam;
+    private RenderTexture? _ghostRt;
+    private Texture2D? _ghostTex;
+    private int _ghostFrameSeq;
+
+    private GameObject? _playerCamGo;
+    private Camera? _playerCam;
+    private RenderTexture? _playerRt;
+    private Texture2D? _playerTex;
+    private int _playerFrameSeq;
+    private bool _captureErrorLogged;
+    private bool _frameNullLogged;
 
     private GameObject? _previewRoot;
     private Material? _previewMaterial;
@@ -70,9 +108,22 @@ internal sealed class GameBridge
     private float _lastErrorAt;
     private string _lastError = "";
 
-    public GameBridge(ManualLogSource log)
+    public GameBridge(
+        ManualLogSource log,
+        int streamWidth,
+        int streamHeight,
+        int pngCompression,
+        int playerWidth,
+        int playerHeight)
     {
         _log = log;
+        _streamWidth = Mathf.Clamp(streamWidth, 160, 1280);
+        _streamHeight = Mathf.Clamp(streamHeight, 90, 720);
+        _pngCompression = pngCompression <= 40
+            ? PngCompressionLevel.Fastest
+            : PngCompressionLevel.Optimal;
+        _playerWidth = Mathf.Clamp(playerWidth, 160, 960);
+        _playerHeight = Mathf.Clamp(playerHeight, 90, 540);
     }
 
     public bool IsManifested => _manifestGo != null;
@@ -80,6 +131,509 @@ internal sealed class GameBridge
     public void SetGhostPosition(PVector3 pos)
     {
         _ghostPos = pos;
+    }
+
+    public void SetGhostCamera(PVector3 pos, float yaw, float pitch)
+    {
+        _ghostPos = pos;
+        _ghostYaw = yaw;
+        _ghostPitch = Mathf.Clamp(pitch, -1.45f, 1.45f);
+        ApplyGhostCameraTransform();
+    }
+
+    public void ResetGhostCamera()
+    {
+        _ghostPos = null;
+        _ghostYaw = 0f;
+        _ghostPitch = 0f;
+        DisposeCameras();
+    }
+
+    // -----------------------------------------------------------------------
+    // Real cameras / aim / video frames
+    // -----------------------------------------------------------------------
+
+    private void EnsureGhostCamera()
+    {
+        if (_ghostCam != null) return;
+
+        try
+        {
+            _ghostCamGo = new GameObject("HardMultiplayer_GhostCamera");
+            _ghostCam = _ghostCamGo.AddComponent<Camera>();
+            _ghostCam.enabled = false;
+            _ghostCam.clearFlags = CameraClearFlags.SolidColor;
+            _ghostCam.backgroundColor = Color.black;
+            _ghostCam.fieldOfView = 75f;
+            _ghostCam.nearClipPlane = 0.05f;
+            _ghostCam.farClipPlane = 300f;
+            _ghostCam.depth = -100f;
+            _ghostCam.allowHDR = false;
+            _ghostCam.allowMSAA = false;
+            // Layer 31 is reserved for the manifest sphere, so the ghost does
+            // not end up inside its own glowing body.
+            _ghostCam.cullingMask = ~(1 << 31);
+
+            _ghostRt = new RenderTexture(_streamWidth, _streamHeight, 24, RenderTextureFormat.ARGB32);
+            _ghostRt.name = "HardMultiplayer_GhostRT";
+            _ghostRt.Create();
+            _ghostCam.targetTexture = _ghostRt;
+
+            _ghostTex = new Texture2D(_streamWidth, _streamHeight, TextureFormat.RGB24, false);
+            _ghostTex.name = "HardMultiplayer_GhostTex";
+            _ghostTex.filterMode = FilterMode.Bilinear;
+            _ghostTex.wrapMode = TextureWrapMode.Clamp;
+
+            ApplyGhostCameraTransform();
+            _log.LogInfo($"Камера призрака создана: {_streamWidth}x{_streamHeight}.");
+        }
+        catch (Exception ex)
+        {
+            LogThrottled("ghost-camera", ex);
+            _ghostCam = null;
+        }
+    }
+
+    private void EnsurePlayerCamera()
+    {
+        if (_playerCam != null) return;
+
+        try
+        {
+            _playerCamGo = new GameObject("HardMultiplayer_PlayerCamera");
+            _playerCam = _playerCamGo.AddComponent<Camera>();
+            _playerCam.enabled = false;
+            _playerCam.clearFlags = CameraClearFlags.SolidColor;
+            _playerCam.backgroundColor = Color.black;
+            _playerCam.fieldOfView = 90f;
+            _playerCam.nearClipPlane = 0.05f;
+            _playerCam.farClipPlane = 300f;
+            _playerCam.depth = -101f;
+            _playerCam.allowHDR = false;
+            _playerCam.allowMSAA = false;
+            _playerCam.cullingMask = ~0;
+
+            var main = Camera.main;
+            if (main != null)
+            {
+                _playerCam.fieldOfView = main.fieldOfView;
+                _playerCam.nearClipPlane = main.nearClipPlane;
+                _playerCam.farClipPlane = main.farClipPlane;
+            }
+
+            _playerRt = new RenderTexture(_playerWidth, _playerHeight, 24, RenderTextureFormat.ARGB32);
+            _playerRt.name = "HardMultiplayer_PlayerRT";
+            _playerRt.Create();
+            _playerCam.targetTexture = _playerRt;
+
+            _playerTex = new Texture2D(_playerWidth, _playerHeight, TextureFormat.RGB24, false);
+            _playerTex.name = "HardMultiplayer_PlayerTex";
+            _playerTex.filterMode = FilterMode.Bilinear;
+            _playerTex.wrapMode = TextureWrapMode.Clamp;
+
+            _log.LogInfo($"Камера игрока создана: {_playerWidth}x{_playerHeight}.");
+        }
+        catch (Exception ex)
+        {
+            LogThrottled("player-camera", ex);
+            _playerCam = null;
+        }
+    }
+
+    private void ApplyGhostCameraTransform()
+    {
+        EnsureGhostCamera();
+        if (_ghostCam == null || _ghostPos is not { } pos) return;
+
+        _ghostCam.transform.SetPositionAndRotation(
+            ToVector3(pos),
+            Quaternion.Euler(-_ghostPitch, _ghostYaw, 0f));
+    }
+
+    public AimState GetAim()
+    {
+        var aim = new AimState
+        {
+            Pos = _ghostPos ?? new PVector3(),
+            Distance = 25f,
+            Valid = false,
+        };
+
+        try
+        {
+            EnsureGhostCamera();
+
+            UVector3 origin;
+            UVector3 forward;
+            if (_ghostCam != null)
+            {
+                ApplyGhostCameraTransform();
+                origin = _ghostCam.transform.position;
+                forward = _ghostCam.transform.forward;
+            }
+            else
+            {
+                origin = _ghostPos is { } pos
+                    ? ToVector3(pos)
+                    : new UVector3(0f, 1.6f, 0f);
+                forward = Quaternion.Euler(-_ghostPitch, _ghostYaw, 0f) * UVector3.forward;
+            }
+
+            if (!Physics.Raycast(origin, forward, out var hit, 120f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                aim.Pos = ToProtocol(origin + forward * 25f);
+                return aim;
+            }
+
+            aim.Pos = ToProtocol(hit.point);
+            aim.Distance = hit.distance;
+            aim.Valid = true;
+
+            var enemy = hit.collider != null ? hit.collider.GetComponentInParent<EnemyRoot>() : null;
+            if (enemy != null)
+            {
+                if (!_enemyIds.TryGetValue(enemy.Pointer, out var id))
+                {
+                    id = _nextEnemyId++;
+                    _enemyIds[enemy.Pointer] = id;
+                }
+
+                aim.TargetId = id;
+                aim.Kind = ResolveKind(enemy.Pointer, enemy.transform.position);
+            }
+        }
+        catch (Exception ex)
+        {
+            LogThrottled("aim", ex);
+        }
+
+        return aim;
+    }
+
+    public FrameMsg? CaptureGhostFrame()
+    {
+        try
+        {
+            EnsureGhostCamera();
+            if (_ghostCam == null || _ghostRt == null || _ghostTex == null) return null;
+
+            ApplyGhostCameraTransform();
+            var data = Capture(_ghostCam, _ghostRt, _ghostTex, _streamWidth, _streamHeight);
+            if (data == null)
+            {
+                if (!_frameNullLogged)
+                {
+                    _frameNullLogged = true;
+                    _log.LogWarning("Ghost frame is null (PNG encoding returned no data).");
+                }
+                return null;
+            }
+
+            return new FrameMsg
+            {
+                Stream = "ghost",
+                Seq = ++_ghostFrameSeq,
+                Ts = NowMs(),
+                Width = _streamWidth,
+                Height = _streamHeight,
+                Data = data,
+            };
+        }
+        catch (Exception ex)
+        {
+            LogThrottled("ghost-frame", ex);
+            return null;
+        }
+    }
+
+    public FrameMsg? CapturePlayerFrame()
+    {
+        try
+        {
+            EnsurePlayerCamera();
+            if (_playerCam == null || _playerRt == null || _playerTex == null) return null;
+            if (!TryGetPlayerView(out var pos, out var rotation)) return null;
+
+            var main = Camera.main;
+            if (main != null)
+            {
+                _playerCam.fieldOfView = main.fieldOfView;
+                _playerCam.nearClipPlane = main.nearClipPlane;
+                _playerCam.farClipPlane = main.farClipPlane;
+            }
+
+            _playerCam.transform.SetPositionAndRotation(pos, rotation);
+            var data = Capture(_playerCam, _playerRt, _playerTex, _playerWidth, _playerHeight);
+            if (data == null) return null;
+
+            return new FrameMsg
+            {
+                Stream = "player",
+                Seq = ++_playerFrameSeq,
+                Ts = NowMs(),
+                Width = _playerWidth,
+                Height = _playerHeight,
+                Data = data,
+            };
+        }
+        catch (Exception ex)
+        {
+            LogThrottled("player-frame", ex);
+            return null;
+        }
+    }
+
+    private bool TryGetPlayerView(out UVector3 position, out Quaternion rotation)
+    {
+        position = UVector3.zero;
+        rotation = Quaternion.identity;
+
+        try
+        {
+            var main = Camera.main;
+            if (main != null)
+            {
+                position = main.transform.position;
+                rotation = main.transform.rotation;
+                return true;
+            }
+
+            if (PlayerRoot.IsInitialized)
+            {
+                var head = PlayerRoot.PlayerHead;
+                if (head != null)
+                {
+                    position = head.position;
+                    rotation = head.rotation;
+                    return true;
+                }
+            }
+
+            if (TryGetPlayer(out var player))
+            {
+                position = new UVector3(player.Pos.X, player.Pos.Y + 1.6f, player.Pos.Z);
+                rotation = Quaternion.Euler(0f, player.Yaw, 0f);
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            LogThrottled("player-view", ex);
+        }
+
+        return false;
+    }
+
+    private string? Capture(Camera camera, RenderTexture rt, Texture2D tex, int width, int height)
+    {
+        var previous = RenderTexture.active;
+        try
+        {
+            camera.targetTexture = rt;
+            camera.Render();
+
+            RenderTexture.active = rt;
+            tex.ReadPixels(new Rect(0f, 0f, width, height), 0, 0);
+            tex.Apply();
+
+            // ImageConversion.EncodeToJPG is broken in this IL2CPP interop
+            // build (its BlittableArrayWrapper.Unmarshal tries to instantiate
+            // the abstract Il2CppArrayBase). Encode a dependency-free PNG from
+            // the pixels instead.
+            var png = EncodePng(tex, width, height);
+            if (png == null || png.Length == 0) return null;
+            return Convert.ToBase64String(png);
+        }
+        catch (Exception ex)
+        {
+            if (!_captureErrorLogged)
+            {
+                _captureErrorLogged = true;
+                _log.LogError($"Capture failed: {ex}");
+            }
+            throw;
+        }
+        finally
+        {
+            RenderTexture.active = previous;
+        }
+    }
+
+    private byte[]? EncodePng(Texture2D tex, int width, int height)
+    {
+        var pixels = tex.GetPixels32();
+        if (pixels == null || pixels.Length < width * height) return null;
+
+        var stride = width * 3 + 1;
+        var raw = new byte[stride * height];
+        var offset = 0;
+
+        // Unity's pixel rows are bottom-up; PNG expects top-down.
+        for (var y = height - 1; y >= 0; y--)
+        {
+            raw[offset++] = 0; // filter: none
+            var row = y * width;
+            for (var x = 0; x < width; x++)
+            {
+                var color = pixels[row + x];
+                raw[offset++] = color.r;
+                raw[offset++] = color.g;
+                raw[offset++] = color.b;
+            }
+        }
+
+        byte[] idat;
+        using (var compressed = new MemoryStream())
+        {
+            using (var zlib = new ZLibStream(compressed, _pngCompression, leaveOpen: true))
+            {
+                zlib.Write(raw, 0, raw.Length);
+            }
+
+            idat = compressed.ToArray();
+        }
+
+        using var png = new MemoryStream(idat.Length + 64);
+        png.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+
+        var ihdr = new byte[13];
+        WriteBigEndian(ihdr, 0, (uint)width);
+        WriteBigEndian(ihdr, 4, (uint)height);
+        ihdr[8] = 8; // bit depth
+        ihdr[9] = 2; // truecolor RGB
+        ihdr[10] = 0; // deflate
+        ihdr[11] = 0; // adaptive filtering
+        ihdr[12] = 0; // no interlace
+        WriteChunk(png, "IHDR", ihdr);
+        WriteChunk(png, "IDAT", idat);
+        WriteChunk(png, "IEND", Array.Empty<byte>());
+
+        return png.ToArray();
+    }
+
+    private static void WriteChunk(Stream stream, string type, byte[] data)
+    {
+        WriteBigEndian(stream, (uint)data.Length);
+
+        var typeBytes = Encoding.ASCII.GetBytes(type);
+        stream.Write(typeBytes, 0, typeBytes.Length);
+        stream.Write(data, 0, data.Length);
+
+        var crc = Crc32(typeBytes, data);
+        WriteBigEndian(stream, crc);
+    }
+
+    private static void WriteBigEndian(byte[] buffer, int offset, uint value)
+    {
+        buffer[offset] = (byte)(value >> 24);
+        buffer[offset + 1] = (byte)(value >> 16);
+        buffer[offset + 2] = (byte)(value >> 8);
+        buffer[offset + 3] = (byte)value;
+    }
+
+    private static void WriteBigEndian(Stream stream, uint value)
+    {
+        stream.WriteByte((byte)(value >> 24));
+        stream.WriteByte((byte)(value >> 16));
+        stream.WriteByte((byte)(value >> 8));
+        stream.WriteByte((byte)value);
+    }
+
+    private static uint Crc32(byte[] first, byte[] second)
+    {
+        var crc = 0xFFFFFFFFu;
+        foreach (var b in first) crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        foreach (var b in second) crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        return crc ^ 0xFFFFFFFFu;
+    }
+
+    private static readonly uint[] CrcTable = BuildCrcTable();
+
+    private static uint[] BuildCrcTable()
+    {
+        var table = new uint[256];
+        for (var n = 0u; n < table.Length; n++)
+        {
+            var c = n;
+            for (var k = 0; k < 8; k++)
+            {
+                c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            }
+
+            table[n] = c;
+        }
+
+        return table;
+    }
+
+    private static long NowMs()
+    {
+        return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    }
+
+    private void DisposeCameras()
+    {
+        DisposeCamera(ref _ghostCamGo, ref _ghostCam, ref _ghostRt, ref _ghostTex);
+        DisposeCamera(ref _playerCamGo, ref _playerCam, ref _playerRt, ref _playerTex);
+    }
+
+    private static void DisposeCamera(
+        ref GameObject? go,
+        ref Camera? camera,
+        ref RenderTexture? rt,
+        ref Texture2D? tex)
+    {
+        try
+        {
+            if (go != null) Object.Destroy(go);
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            if (rt != null)
+            {
+                rt.Release();
+                Object.Destroy(rt);
+            }
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
+            if (tex != null) Object.Destroy(tex);
+        }
+        catch
+        {
+            // ignore
+        }
+
+        go = null;
+        camera = null;
+        rt = null;
+        tex = null;
+    }
+
+    private void ClearManifestMaterials()
+    {
+        for (var i = 0; i < _manifestMaterials.Count; i++)
+        {
+            try
+            {
+                Object.Destroy(_manifestMaterials[i]);
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+        _manifestMaterials.Clear();
     }
 
     // -----------------------------------------------------------------------
@@ -291,7 +845,7 @@ internal sealed class GameBridge
     /// </summary>
     public void SetPreview(Preview preview)
     {
-        if (preview == null || !preview.Active || string.IsNullOrEmpty(preview.Ability) || preview.Pos == null)
+        if (preview == null || !preview.Active || string.IsNullOrEmpty(preview.Ability))
         {
             ClearPreview();
             return;
@@ -307,6 +861,16 @@ internal sealed class GameBridge
             return;
         }
 
+        // The browser no longer sends coordinates: the hologram is placed at
+        // the exact point hit by the real ghost camera. This removes the old
+        // three.js map / real level mismatch (enemies spawning on pipes, etc.).
+        var aim = GetAim();
+        if (!aim.Valid)
+        {
+            ClearPreview();
+            return;
+        }
+
         var key = ability + ":" + (preview.Kind ?? "");
         if (_previewRoot == null || key != _previewKey)
         {
@@ -314,12 +878,10 @@ internal sealed class GameBridge
         }
 
         _previewUntil = Time.time + PreviewLifetime;
-
-        var x = preview.Pos.X;
-        var z = preview.Pos.Z;
-        var y = SnapToGround(x, preview.Pos.Y, z);
-        _previewPos = new PVector3(x, y, z);
-        _previewDir = NormalizeDirection(preview.Dir);
+        _previewPos = new PVector3(aim.Pos.X, aim.Pos.Y, aim.Pos.Z);
+        _previewDir = ability == "throw_barrel"
+            ? new PVector3(Mathf.Sin(_ghostYaw), 0f, Mathf.Cos(_ghostYaw))
+            : NormalizeDirection(preview.Dir);
         UpdatePreviewTransform();
     }
 
@@ -598,7 +1160,11 @@ internal sealed class GameBridge
             IProduct<EnemyRoot>? product;
             try
             {
-                product = factory.GetProduct(pos, rotation, 1f, true, true);
+                // instantSpawn=false lets EnemyProduct run its normal
+                // initialization. The old true/true path skipped skin setup,
+                // which left the body invisible while the eyes and mouth still
+                // rendered.
+                product = factory.GetProduct(pos, rotation, 1f, false, true);
             }
             catch (Exception ex)
             {
@@ -606,10 +1172,12 @@ internal sealed class GameBridge
                 return false;
             }
 
+            if (product == null) return false;
+
             EnemyRoot? enemy = null;
             try
             {
-                enemy = product?.Product;
+                enemy = product.Product;
             }
             catch (Exception ex)
             {
@@ -630,13 +1198,118 @@ internal sealed class GameBridge
                 });
             }
 
-            return product != null;
+            // Wait until EnemyProduct has finished initialization. Calling
+            // InitializeSkin too early leaves the body without a material, so
+            // only the eyes/mouth are visible.
+            _pendingSkins.Add(new PendingSkin
+            {
+                Product = product,
+                Kind = kind,
+                CreatedAt = Time.time,
+                ExpiresAt = Time.time + 8f,
+            });
+
+            return true;
         }
         catch (Exception ex)
         {
             LogThrottled("spawn", ex);
             return false;
         }
+    }
+
+    private void ApplyEnemySkin(EnemyRoot enemy, string kind)
+    {
+        if (enemy == null) return;
+
+        var ptr = enemy.Pointer;
+        if (_skinApplied.Contains(ptr)) return;
+
+        try
+        {
+            enemy.UseInstantSkinLoading = true;
+        }
+        catch
+        {
+            // Optional fast path; the normal routine below still applies skins.
+        }
+
+        try
+        {
+            var product = enemy.GetComponent<EnemyProduct>();
+            var skinsChanger = enemy.SkinChanger;
+            var setups = Resources.FindObjectsOfTypeAll<EnemySetup>();
+
+            if (product != null && skinsChanger != null && setups.Length > 0)
+            {
+                var setup = SelectEnemySetup(kind, setups);
+                product.InitializeSkin(skinsChanger, setup);
+                _skinApplied.Add(ptr);
+                _log.LogInfo(
+                    $"Враг '{kind}' получил скин из '{setup.name}' (наборов: {setups.Length}).");
+            }
+            else if (_skinWarned.Add(ptr))
+            {
+                _log.LogWarning(
+                    $"Не удалось назначить скин врагу '{kind}': " +
+                    $"product={product != null}, skinsChanger={skinsChanger != null}, setups={setups.Length}.");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogThrottled("enemy-skin", ex);
+        }
+
+        try
+        {
+            var renderers = enemy.GetComponentsInChildren<Renderer>(true);
+            for (var i = 0; i < renderers.Length; i++)
+            {
+                var renderer = renderers[i];
+                if (renderer == null) continue;
+                renderer.enabled = true;
+                renderer.forceRenderingOff = false;
+                if (renderer is SkinnedMeshRenderer skinned)
+                {
+                    skinned.updateWhenOffscreen = true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            LogThrottled("enemy-renderers", ex);
+        }
+    }
+
+    private static EnemySetup SelectEnemySetup(string kind, IReadOnlyList<EnemySetup> setups)
+    {
+        string[] needles = kind switch
+        {
+            "runner" => new[] { "runner", "fast", "speed" },
+            "shooter" => new[] { "shooter", "gun", "range" },
+            "heavy" => new[] { "heavy", "tank", "brute" },
+            _ => new[] { "grunt", "default", "soldier" },
+        };
+
+        for (var i = 0; i < setups.Count; i++)
+        {
+            var setup = setups[i];
+            if (setup == null) continue;
+            var name = (setup.name ?? "").ToLowerInvariant();
+            for (var j = 0; j < needles.Length; j++)
+            {
+                if (name.Contains(needles[j], StringComparison.Ordinal)) return setup;
+            }
+        }
+
+        var index = kind switch
+        {
+            "runner" => 1,
+            "shooter" => 2,
+            "heavy" => 3,
+            _ => 0,
+        };
+        return setups[index % setups.Count];
     }
 
     public bool ThrowBarrel(PVector3 position, PVector3 direction, float speed, float? fuse)
@@ -883,27 +1556,45 @@ internal sealed class GameBridge
 
         try
         {
-            var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            go.name = "HardMultiplayer_Ghost";
+            // A single primitive sphere looked like a floating lamp. Build a
+            // small glowing humanoid instead so the VR player can clearly see
+            // the ghost's body, head and eyes.
+            var go = new GameObject("HardMultiplayer_Ghost");
+            go.layer = 31;
             go.transform.position = ToVector3(position) + UVector3.up * 1.2f;
-            go.transform.localScale = UVector3.one * 0.7f;
 
-            var renderer = go.GetComponent<MeshRenderer>();
-            if (renderer != null)
+            var material = CreateHologramMaterial(new Color(0.72f, 0.88f, 1f, 0.78f));
+            _manifestMaterials.Add(material);
+            try
             {
-                var material = new Material(renderer.sharedMaterial);
-                if (material.HasProperty("_BaseColor"))
-                    material.SetColor("_BaseColor", new Color(0.78f, 0.9f, 1f, 1f));
-                if (material.HasProperty("_Color"))
-                    material.SetColor("_Color", new Color(0.78f, 0.9f, 1f, 1f));
-                renderer.sharedMaterial = material;
+                if (material.HasProperty("_EmissionColor"))
+                {
+                    material.EnableKeyword("_EMISSION");
+                    material.SetColor("_EmissionColor", new Color(0.45f, 0.72f, 1f) * 1.6f);
+                }
             }
+            catch
+            {
+                // Optional shader property.
+            }
+
+            AddManifestPart(go, PrimitiveType.Capsule, new UVector3(0f, 0.15f, 0f),
+                new UVector3(0.5f, 0.85f, 0.5f), material);
+            AddManifestPart(go, PrimitiveType.Sphere, new UVector3(0f, 1.15f, 0f),
+                new UVector3(0.52f, 0.52f, 0.52f), material);
+
+            var eyeMaterial = CreateHologramMaterial(new Color(0.03f, 0.06f, 0.1f, 1f));
+            _manifestMaterials.Add(eyeMaterial);
+            AddManifestPart(go, PrimitiveType.Sphere, new UVector3(-0.16f, 1.2f, 0.43f),
+                new UVector3(0.1f, 0.1f, 0.1f), eyeMaterial);
+            AddManifestPart(go, PrimitiveType.Sphere, new UVector3(0.16f, 1.2f, 0.43f),
+                new UVector3(0.1f, 0.1f, 0.1f), eyeMaterial);
 
             var light = go.AddComponent<Light>();
             light.type = LightType.Point;
             light.color = new Color(0.55f, 0.75f, 1f, 1f);
-            light.range = 9f;
-            light.intensity = 2.4f;
+            light.range = 10f;
+            light.intensity = 2.8f;
 
             _manifestGo = go;
             _manifestEndsAt = Time.time + Mathf.Clamp(duration, 2f, 20f);
@@ -916,6 +1607,34 @@ internal sealed class GameBridge
         }
     }
 
+    private static void AddManifestPart(
+        GameObject root,
+        PrimitiveType type,
+        UVector3 localPos,
+        UVector3 localScale,
+        Material material)
+    {
+        var part = GameObject.CreatePrimitive(type);
+        part.name = "GhostPart";
+        part.layer = 31;
+
+        var collider = part.GetComponent<Collider>();
+        if (collider != null) Object.Destroy(collider);
+
+        var transform = part.transform;
+        transform.SetParent(root.transform, false);
+        transform.localPosition = localPos;
+        transform.localScale = localScale;
+
+        var renderer = part.GetComponent<MeshRenderer>();
+        if (renderer != null)
+        {
+            renderer.sharedMaterial = material;
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Timed effects
     // -----------------------------------------------------------------------
@@ -923,6 +1642,39 @@ internal sealed class GameBridge
     public void UpdateEffects(float now, out bool manifestEnded)
     {
         manifestEnded = false;
+
+        for (var i = _pendingSkins.Count - 1; i >= 0; i--)
+        {
+            var pending = _pendingSkins[i];
+            if (now >= pending.ExpiresAt)
+            {
+                _pendingSkins.RemoveAt(i);
+                continue;
+            }
+
+            try
+            {
+                var enemy = pending.Product?.Product;
+                if (enemy == null) continue;
+
+                var product = enemy.GetComponent<EnemyProduct>();
+                if (product != null &&
+                    !product.IsReadyForSetup &&
+                    !product.IsReadyForUse &&
+                    now - pending.CreatedAt < 0.75f)
+                {
+                    continue;
+                }
+
+                _enemyKinds[enemy.Pointer] = pending.Kind;
+                ApplyEnemySkin(enemy, pending.Kind);
+                _pendingSkins.RemoveAt(i);
+            }
+            catch (Exception ex)
+            {
+                _log.LogDebug($"Ожидание врага: {ex.Message}");
+            }
+        }
 
         if (_overlayClearAt > 0f && now >= _overlayClearAt)
         {
@@ -986,6 +1738,7 @@ internal sealed class GameBridge
             {
                 Object.Destroy(_manifestGo);
                 _manifestGo = null;
+                ClearManifestMaterials();
                 manifestEnded = true;
             }
             else if (_ghostPos is { } ghost)
@@ -1011,6 +1764,12 @@ internal sealed class GameBridge
             }
             _manifestGo = null;
         }
+        ClearManifestMaterials();
+
+        DisposeCameras();
+        _pendingSkins.Clear();
+        _skinApplied.Clear();
+        _skinWarned.Clear();
 
         foreach (var effect in _flickers)
         {

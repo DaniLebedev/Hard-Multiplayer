@@ -94,6 +94,7 @@ export class World {
   private frame = 0;
   private locked = false;
   private disposed = false;
+  private renderScene = true;
 
   private readonly resizeObserver: ResizeObserver;
 
@@ -141,6 +142,11 @@ export class World {
     cancelAnimationFrame(this.frame);
     this.resizeObserver.disconnect();
     this.renderer.dispose();
+  }
+
+  /** The real game stream replaces the approximate three.js render. */
+  setSceneRendering(enabled: boolean): void {
+    this.renderScene = enabled;
   }
 
   // -----------------------------------------------------------------------
@@ -319,8 +325,8 @@ export class World {
   }
 
   private clampGhost(): void {
-    this.ghostPos.x = clamp(this.ghostPos.x, this.bounds.minX + 0.5, this.bounds.maxX - 0.5);
-    this.ghostPos.z = clamp(this.ghostPos.z, this.bounds.minZ + 0.5, this.bounds.maxZ - 0.5);
+    // The real camera may fly beyond the 20 m map scan. Do not clamp X/Z:
+    // otherwise the ghost stops at an invisible box in the middle of a level.
     this.ghostPos.y = clamp(
       this.ghostPos.y,
       this.floorY + FLOOR_MARGIN,
@@ -385,7 +391,7 @@ export class World {
     this.lastAt = now;
 
     this.tick(dt, now);
-    this.renderer.render(this.scene, this.camera);
+    if (this.renderScene) this.renderer.render(this.scene, this.camera);
   };
 
   private tick(dt: number, now: number): void {
@@ -422,7 +428,9 @@ export class World {
     const speed = WALK_SPEED * (sprint ? SPRINT_MULTIPLIER : 1);
 
     const forward = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
-    const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    // Camera right for a forward of (sin yaw, 0, cos yaw) is (-cos yaw, 0, sin yaw).
+    // The old vector was the opposite, which mirrored A and D.
+    const right = new THREE.Vector3(-Math.cos(this.yaw), 0, Math.sin(this.yaw));
 
     const wish = new THREE.Vector3();
     if (this.keys.has("w") || this.keys.has("arrowup")) wish.add(forward);

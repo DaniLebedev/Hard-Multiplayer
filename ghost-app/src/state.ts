@@ -39,6 +39,8 @@ export interface AimState {
   groundY: number;
   distance: number;
   valid: boolean;
+  targetId?: number;
+  kind?: string;
 }
 
 let nextId = 1;
@@ -63,6 +65,7 @@ export class Store {
 
   selected: AbilityId = "spawn_enemy";
   aim: AimState = { x: 0, y: 0, z: 0, groundY: 0, distance: 0, valid: false };
+  serverAim: boolean = false;
   enemyKind: EnemyKind = "grunt";
   muted = false;
   locked = false;
@@ -108,8 +111,22 @@ export class Store {
       this.ghostLocal = {
         pos: { ...snapshot.ghost.pos },
         yaw: snapshot.ghost.yaw,
-        pitch: 0,
+        pitch: snapshot.ghost.pitch ?? 0,
       };
+    }
+
+    if (snapshot.aim) {
+      this.aim = {
+        x: snapshot.aim.pos.x,
+        y: snapshot.aim.pos.y,
+        z: snapshot.aim.pos.z,
+        groundY: snapshot.aim.pos.y,
+        distance: snapshot.aim.distance,
+        valid: snapshot.aim.valid,
+        targetId: snapshot.aim.targetId,
+        kind: snapshot.aim.kind,
+      };
+      this.serverAim = true;
     }
 
     if (this.pending.size === 0) {

@@ -84,6 +84,7 @@ export class UI {
   private readonly toasts = $("toasts");
 
   private lastLogId = 0;
+  private videoReady = false;
 
   constructor(
     private readonly store: Store,
@@ -188,8 +189,8 @@ export class UI {
     this.latency.textContent = store.latency === null ? "—" : `${Math.round(store.latency)} ms`;
     const scene = store.map?.scene || snapshot?.scene || "—";
     this.sceneName.textContent = scene;
-    this.sceneNameView.textContent = store.map ? "СВОБОДНЫЙ ПОЛЁТ" : "ОЖИДАНИЕ КАРТЫ";
-    this.noMap.classList.toggle("hidden", Boolean(store.map));
+    this.sceneNameView.textContent = this.videoReady ? "ПРЯМОЙ ЭФИР" : "ОЖИДАНИЕ ВИДЕО";
+    this.noMap.classList.toggle("hidden", this.videoReady);
 
     const hp = snapshot?.player.hp ?? 0;
     const alive = snapshot?.player.alive ?? false;
@@ -315,5 +316,11 @@ export class UI {
   setSoundEnabled(enabled: boolean): void {
     this.soundButton.classList.toggle("active", enabled);
     this.soundButton.textContent = enabled ? "♪" : "∅";
+  }
+
+  setVideoReady(ready: boolean): void {
+    this.videoReady = ready;
+    this.noMap.classList.toggle("hidden", ready);
+    this.sceneNameView.textContent = ready ? "ПРЯМОЙ ЭФИР" : "ОЖИДАНИЕ ВИДЕО";
   }
 }

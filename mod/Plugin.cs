@@ -28,6 +28,14 @@ public sealed class Plugin : BasePlugin
     public ConfigEntry<float> SnapshotHz = null!;
     public ConfigEntry<float> MaxEnergy = null!;
     public ConfigEntry<float> EnergyRegen = null!;
+    public ConfigEntry<bool> StreamEnabled = null!;
+    public ConfigEntry<float> StreamHz = null!;
+    public ConfigEntry<float> PlayerStreamHz = null!;
+    public ConfigEntry<int> StreamWidth = null!;
+    public ConfigEntry<int> StreamHeight = null!;
+    public ConfigEntry<int> PngCompression = null!;
+    public ConfigEntry<int> PlayerStreamWidth = null!;
+    public ConfigEntry<int> PlayerStreamHeight = null!;
 
     private RelayClient? _relay;
 
@@ -89,6 +97,68 @@ public sealed class Plugin : BasePlugin
                 "Сколько энергии восстанавливается в секунду.",
                 new AcceptableValueRange<float>(0f, 50f)));
 
+        StreamEnabled = Config.Bind(
+            "Streaming",
+            "Enabled",
+            true,
+            "Передавать в браузер живое видео с камеры призрака и от первого лица игрока.");
+
+        StreamHz = Config.Bind(
+            "Streaming",
+            "GhostHz",
+            10f,
+            new ConfigDescription(
+                "Частота кадров камеры призрака. Больше — плавнее, но дороже для VR.",
+                new AcceptableValueRange<float>(1f, 30f)));
+
+        PlayerStreamHz = Config.Bind(
+            "Streaming",
+            "PlayerHz",
+            5f,
+            new ConfigDescription(
+                "Частота кадров камеры от первого лица игрока.",
+                new AcceptableValueRange<float>(1f, 30f)));
+
+        StreamWidth = Config.Bind(
+            "Streaming",
+            "GhostWidth",
+            640,
+            new ConfigDescription(
+                "Ширина кадра камеры призрака.",
+                new AcceptableValueRange<int>(160, 1280)));
+
+        StreamHeight = Config.Bind(
+            "Streaming",
+            "GhostHeight",
+            360,
+            new ConfigDescription(
+                "Высота кадра камеры призрака.",
+                new AcceptableValueRange<int>(90, 720)));
+
+        PngCompression = Config.Bind(
+            "Streaming",
+            "PngCompression",
+            70,
+            new ConfigDescription(
+                "PNG-сжатие: 20–40 быстрее, 41–95 меньше размер. Потери отсутствуют.",
+                new AcceptableValueRange<int>(20, 95)));
+
+        PlayerStreamWidth = Config.Bind(
+            "Streaming",
+            "PlayerWidth",
+            320,
+            new ConfigDescription(
+                "Ширина кадра от первого лица игрока.",
+                new AcceptableValueRange<int>(160, 960)));
+
+        PlayerStreamHeight = Config.Bind(
+            "Streaming",
+            "PlayerHeight",
+            180,
+            new ConfigDescription(
+                "Высота кадра от первого лица игрока.",
+                new AcceptableValueRange<int>(90, 540)));
+
         if (!Enabled.Value)
         {
             Log.LogInfo("Hard Multiplayer выключен в конфиге.");
@@ -114,7 +184,13 @@ public sealed class Plugin : BasePlugin
 
         try
         {
-            var bridge = new GameBridge(Log);
+            var bridge = new GameBridge(
+                Log,
+                StreamWidth.Value,
+                StreamHeight.Value,
+                PngCompression.Value,
+                PlayerStreamWidth.Value,
+                PlayerStreamHeight.Value);
             Director = new GhostDirector();
             Director.Initialize(this, _relay, bridge);
 

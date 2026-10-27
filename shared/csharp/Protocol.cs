@@ -2,12 +2,12 @@ using System.Collections.Generic;
 
 namespace HardMultiplayer.Protocol;
 
-// Wire protocol v2. Mirrors shared/ts/protocol.ts.
+// Wire protocol v3. Mirrors shared/ts/protocol.ts.
 // Serialized with JsonNamingPolicy.CamelCase and null values ignored.
 
 public static class ProtocolVersion
 {
-    public const int Current = 2;
+    public const int Current = 3;
 }
 
 public sealed class Vec3
@@ -78,8 +78,18 @@ public sealed class GhostState
 {
     public Vec3 Pos { get; set; } = Vec3.Zero;
     public float Yaw { get; set; }
+    public float Pitch { get; set; }
     public bool Manifested { get; set; }
     public bool Stunned { get; set; }
+}
+
+public sealed class AimState
+{
+    public Vec3 Pos { get; set; } = Vec3.Zero;
+    public float Distance { get; set; }
+    public bool Valid { get; set; }
+    public int? TargetId { get; set; }
+    public string? Kind { get; set; }
 }
 
 public sealed class EnemyState
@@ -117,6 +127,7 @@ public sealed class Snapshot
     public string Scene { get; set; } = "";
     public PlayerState Player { get; set; } = new();
     public GhostState Ghost { get; set; } = new();
+    public AimState Aim { get; set; } = new();
     public List<EnemyState> Enemies { get; set; } = new();
     public List<PropState> Props { get; set; } = new();
     public float Energy { get; set; }
@@ -240,6 +251,18 @@ public sealed class CameraMsg
     public long Ts { get; set; }
 }
 
+public sealed class FrameMsg
+{
+    public string T { get; set; } = "frame";
+    public string Stream { get; set; } = "ghost";
+    public int Seq { get; set; }
+    public long Ts { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public string Format { get; set; } = "png";
+    public string Data { get; set; } = "";
+}
+
 public sealed class Ping
 {
     public string T { get; set; } = "ping";
@@ -269,6 +292,6 @@ public static class Abilities
         ["throw_barrel"] = new() { Id = "throw_barrel", Cost = 15f, Cooldown = 4f },
         ["telekinesis"] = new() { Id = "telekinesis", Cost = 10f, Cooldown = 2f },
         ["poltergeist"] = new() { Id = "poltergeist", Cost = 8f, Cooldown = 6f },
-        ["manifest"] = new() { Id = "manifest", Cost = 30f, Cooldown = 20f },
+        ["manifest"] = new() { Id = "manifest", Cost = 30f, Cooldown = 0f },
     };
 }

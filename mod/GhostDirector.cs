@@ -31,6 +31,9 @@ public sealed class GhostDirector
 
     private PVector3? _cameraPos;
     private float _cameraYaw;
+    private float _cameraPitch;
+    private float _lastGhostFrameAt;
+    private float _lastPlayerFrameAt;
 
     private bool _hadPlayer;
     private PVector3 _lastPlayerPos = new();
@@ -108,6 +111,30 @@ public sealed class GhostDirector
         {
             _lastSnapshotAt = now;
             SendSnapshot(now);
+        }
+
+        UpdateStreams(now);
+    }
+
+    private void UpdateStreams(float now)
+    {
+        if (!_plugin.StreamEnabled.Value) return;
+        if (!_game.TryGetPlayer(out _)) return;
+
+        var ghostHz = Mathf.Clamp(_plugin.StreamHz.Value, 1f, 30f);
+        if (now - _lastGhostFrameAt >= 1f / ghostHz)
+        {
+            _lastGhostFrameAt = now;
+            var frame = _game.CaptureGhostFrame();
+            if (frame != null) _relay.Send(frame);
+        }
+
+        var playerHz = Mathf.Clamp(_plugin.PlayerStreamHz.Value, 1f, 30f);
+        if (now - _lastPlayerFrameAt >= 1f / playerHz)
+        {
+            _lastPlayerFrameAt = now;
+            var frame = _game.CapturePlayerFrame();
+            if (frame != null) _relay.Send(frame);
         }
     }
 
@@ -188,7 +215,8 @@ public sealed class GhostDirector
                         {
                             _cameraPos = camera.Pos;
                             _cameraYaw = camera.Yaw;
-                            _game.SetGhostPosition(camera.Pos);
+                            _cameraPitch = camera.Pitch;
+                            _game.SetGhostCamera(camera.Pos, camera.Yaw, camera.Pitch);
                         }
                         break;
 
@@ -262,14 +290,22 @@ public sealed class GhostDirector
         }
 
         var args = command.Args ?? new CmdArgs();
-        var position = ResolvePosition(args);
+        var aim = _game.GetAim();
+        var position = aim.Valid ? aim.Pos : ResolvePosition(args);
         var ok = false;
 
         switch (command.Ability)
         {
             case "spawn_enemy":
             {
+                if (!aim.Valid)
+                {
+                    SendAck(command.Id, false, "no_aim");
+                    return;
+                }
+
                 var kind = NormalizeKind(args.Kind);
+                position = aim.Pos;
                 ok = _game.SpawnEnemy(position, kind);
                 if (ok)
                 {
@@ -286,7 +322,14 @@ public sealed class GhostDirector
 
             case "throw_barrel":
             {
-                var dir = ResolveDirection(args);
+                if (!aim.Valid)
+                {
+                    SendAck(command.Id, false, "no_aim");
+                    return;
+                }
+
+                position = aim.Pos;
+                var dir = new PVector3(Mathf.Sin(_cameraYaw), 0f, Mathf.Cos(_cameraYaw));
                 ok = _game.ThrowBarrel(position, dir, args.Power ?? 14f, args.Fuse);
                 if (ok)
                 {
@@ -302,7 +345,16 @@ public sealed class GhostDirector
             }
 
             case "telekinesis":
-                ok = _game.Telekinesis(position, args.TargetId, args.Power ?? 8f);
+            {
+                var targetId = args.TargetId ?? aim.TargetId;
+                if (!aim.Valid && !targetId.HasValue)
+                {
+                    SendAck(command.Id, false, "no_aim");
+                    return;
+                }
+
+                position = aim.Pos;
+                ok = _game.Telekinesis(position, targetId, args.Power ?? 8f);
                 if (ok)
                 {
                     SendEvent("scare", new Dictionary<string, object?>
@@ -313,9 +365,11 @@ public sealed class GhostDirector
                     });
                 }
                 break;
+            }
 
             case "poltergeist":
             {
+                position = aim.Valid ? aim.Pos : ResolvePosition(args);
                 var lights = _game.Poltergeist(position, args.Duration ?? 3f);
                 ok = true;
                 _scares++;
@@ -334,7 +388,7 @@ public sealed class GhostDirector
                 // Manifestation is the only self-targeted ability: use the ghost's
                 // current camera position instead of the "behind player" fallback.
                 var manifestPosition = _cameraPos ?? position;
-                _game.SetGhostPosition(manifestPosition);
+                _game.SetGhostCamera(manifestPosition, _cameraYaw, _cameraPitch);
                 ok = _game.Manifest(manifestPosition, args.Duration ?? 6f);
                 if (ok)
                 {
@@ -443,8 +497,10 @@ public sealed class GhostDirector
             // The old camera position belongs to the previous scene; start the
             // ghost from the player again until the browser sends a fresh one.
             _game.ClearPreview();
+            _game.ResetGhostCamera();
             _cameraPos = null;
             _cameraYaw = 0f;
+            _cameraPitch = 0f;
             SendEvent("scene_changed", new Dictionary<string, object?> { ["scene"] = scene });
         }
     }
@@ -557,6 +613,15 @@ public sealed class GhostDirector
             ghostYaw = player.Yaw;
         }
 
+        if (_cameraPos == null && ghostPos != null)
+        {
+            // Before the browser sends its first camera pose, keep the real
+            // ghost camera behind the player so video and aim work immediately.
+            _game.SetGhostCamera(ghostPos, ghostYaw, _cameraPitch);
+        }
+
+        var aim = _game.GetAim();
+
         var cooldowns = new Dictionary<string, float>();
         foreach (var pair in _cooldowns)
         {
@@ -574,9 +639,11 @@ public sealed class GhostDirector
             {
                 Pos = ghostPos ?? new PVector3(),
                 Yaw = ghostYaw,
+                Pitch = _cameraPitch,
                 Manifested = _game.IsManifested,
                 Stunned = false,
             },
+            Aim = aim,
             Enemies = enemies,
             Props = props,
             Energy = _energy,
