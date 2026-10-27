@@ -60,25 +60,25 @@ Enabled = true
 # Setting type: Single
 # Default value: 10
 # Acceptable values: 1 - 30
-GhostHz = 10
+GhostHz = 6
 
 ## Частота кадров камеры от первого лица игрока.
 # Setting type: Single
 # Default value: 5
 # Acceptable values: 1 - 30
-PlayerHz = 5
+PlayerHz = 3
 
 ## Ширина кадра камеры призрака.
 # Setting type: Int32
 # Default value: 640
 # Acceptable values: 160 - 1280
-GhostWidth = 640
+GhostWidth = 480
 
 ## Высота кадра камеры призрака.
 # Setting type: Int32
 # Default value: 360
 # Acceptable values: 90 - 720
-GhostHeight = 360
+GhostHeight = 270
 
 ## Ширина кадра от первого лица игрока.
 # Setting type: Int32
@@ -96,4 +96,4 @@ PlayerHeight = 180
 # Setting type: Int32
 # Default value: 70
 # Acceptable values: 20 - 95
-PngCompression = 70
+PngCompression = 30

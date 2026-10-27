@@ -218,11 +218,11 @@ Copy-Item .\mod\hardmultiplayer.ghost.cfg.example `
 | `Tuning` | `MaxEnergy` | `100` | Максимум энергии, 20–500. |
 | `Tuning` | `EnergyRegen` | `6` | Восстановление энергии в секунду. |
 | `Streaming` | `Enabled` | `true` | Передавать живое видео с камер призрака и игрока. |
-| `Streaming` | `GhostHz` | `10` | Частота кадров камеры призрака, 1–30. |
-| `Streaming` | `PlayerHz` | `5` | Частота кадров камеры игрока, 1–30. |
-| `Streaming` | `GhostWidth` / `GhostHeight` | `640` / `360` | Размер кадра призрака. |
+| `Streaming` | `GhostHz` | `6` | Частота кадров камеры призрака, 1–30. |
+| `Streaming` | `PlayerHz` | `3` | Частота кадров камеры игрока, 1–30. |
+| `Streaming` | `GhostWidth` / `GhostHeight` | `480` / `270` | Размер кадра призрака. |
 | `Streaming` | `PlayerWidth` / `PlayerHeight` | `320` / `180` | Размер кадра игрока. |
-| `Streaming` | `PngCompression` | `70` | 20–40 быстрее, 41–95 меньше размер. PNG без потерь. |
+| `Streaming` | `PngCompression` | `30` | 20–40 быстрее, 41–95 меньше размер. PNG без потерь. |
 
 Для игры через интернет:
 

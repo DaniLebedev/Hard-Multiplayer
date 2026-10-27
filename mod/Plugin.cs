@@ -106,7 +106,7 @@ public sealed class Plugin : BasePlugin
         StreamHz = Config.Bind(
             "Streaming",
             "GhostHz",
-            10f,
+            6f,
             new ConfigDescription(
                 "Частота кадров камеры призрака. Больше — плавнее, но дороже для VR.",
                 new AcceptableValueRange<float>(1f, 30f)));
@@ -114,7 +114,7 @@ public sealed class Plugin : BasePlugin
         PlayerStreamHz = Config.Bind(
             "Streaming",
             "PlayerHz",
-            5f,
+            3f,
             new ConfigDescription(
                 "Частота кадров камеры от первого лица игрока.",
                 new AcceptableValueRange<float>(1f, 30f)));
@@ -122,7 +122,7 @@ public sealed class Plugin : BasePlugin
         StreamWidth = Config.Bind(
             "Streaming",
             "GhostWidth",
-            640,
+            480,
             new ConfigDescription(
                 "Ширина кадра камеры призрака.",
                 new AcceptableValueRange<int>(160, 1280)));
@@ -130,7 +130,7 @@ public sealed class Plugin : BasePlugin
         StreamHeight = Config.Bind(
             "Streaming",
             "GhostHeight",
-            360,
+            270,
             new ConfigDescription(
                 "Высота кадра камеры призрака.",
                 new AcceptableValueRange<int>(90, 720)));
@@ -138,7 +138,7 @@ public sealed class Plugin : BasePlugin
         PngCompression = Config.Bind(
             "Streaming",
             "PngCompression",
-            70,
+            30,
             new ConfigDescription(
                 "PNG-сжатие: 20–40 быстрее, 41–95 меньше размер. Потери отсутствуют.",
                 new AcceptableValueRange<int>(20, 95)));

@@ -103,13 +103,13 @@ Room = TEST
 ```ini
 [Streaming]
 Enabled = true
-GhostHz = 10
-PlayerHz = 5
-GhostWidth = 640
-GhostHeight = 360
+GhostHz = 6
+PlayerHz = 3
+GhostWidth = 480
+GhostHeight = 270
 PlayerWidth = 320
 PlayerHeight = 180
-PngCompression = 70
+PngCompression = 30
 ```
 
 `PngCompression` от 20 до 95: меньшие значения кодируют быстрее, большие дают меньший
